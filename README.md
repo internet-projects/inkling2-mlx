@@ -5,16 +5,52 @@ looped mixture-of-experts model (26.4B parameters, about 3.4B active per token; 
 times per token). Text and image input, its DSpark speculative-decoding draft, tool calls, and the released NVFP4 / MXFP8
 weights loaded as they are.
 
-Since 21 November 2026, Inkling 2 Mini is supported in MLX-VLM itself (pull request #2778, merged into
-[Neywa-Labs/mlx-vlm](https://github.com/Neywa-Labs/mlx-vlm) main; not yet in a PyPI release). From v0.2.0 this repository is
-that upstream MLX-VLM, pinned at commit `fd6404f`, plus one addition: `mlx_vlm/tools/parsers/inkling.py`, Inkling's tool-call
-format, so `mlx_vlm.server` returns OpenAI `tool_calls`.
+Inkling 2 Mini runs in stock MLX-VLM since version 0.8.1 on PyPI (23 November 2026; current 0.8.2), including its
+DSpark draft and Inkling's tool-call parser. You don't need this repository to run it: `pip install -U mlx-vlm` is enough.
+This repository is MLX-VLM (based on [Neywa-Labs/mlx-vlm](https://github.com/Neywa-Labs/mlx-vlm) main at `fd6404f`) with
+Inkling-specific additions: decode and prefill kernels, loading of Inkling builds made for mlx-lm, oMLX and
+nativ-community, the DFlash2 draft, auto-off for drafting, and variable-loop checkpoints.
 
 Our Hugging Face builds (below) use the upstream tensor names since 21 November 2026, so they load both with this repository
-and with stock MLX-VLM from main. If you downloaded one of them before that, download it again. v0.1.0 of this repository
+and with stock MLX-VLM 0.8.1 or newer. If you downloaded one of them before that, download it again. v0.1.0 of this repository
 (our own looped-model code) only loads the earlier files.
 
 Published by [NetProjects](https://netprojects.com) (Internet Projects Ltd). Not affiliated with Thinking Machines.
+
+## Quick start
+
+Python 3.10 or newer on an Apple Silicon Mac, stock MLX-VLM from PyPI:
+
+```bash
+pip install -U mlx-vlm torch torchvision
+mlx_vlm.generate --model netprojects/Inkling-2-Mini-MLX-4bit --max-tokens 512 \
+  --prompt "Explain in two sentences why the sky is blue."
+mlx_vlm.server --model netprojects/Inkling-2-Mini-MLX-4bit --port 8000   # OpenAI-compatible
+```
+
+## When is this repository worth installing?
+
+Stock MLX-VLM is all you need to run Inkling 2 Mini. Install this repository only if one of these matters to you:
+
+- you run Inkling builds made for mlx-lm, oMLX or nativ-community, which stock MLX-VLM does not load;
+- you want the DFlash2 draft, or drafting that switches itself off when it does not pay (`MLX_VLM_DSPARK_AUTO_OFF`);
+- you run the variable-loop research checkpoints (`INKLING2_LOOP_PASSES`).
+
+We have not yet measured this repository's decode and prefill kernels against stock MLX-VLM 0.8.2 on the same Mac, so we
+make no speed claim against it here; the gains in Changes by version below are against our own earlier versions.
+
+The commands stay the same; see Install below.
+
+## Where Inkling 2 Mini runs
+
+| Runtime | Inkling 2 Mini | Notes |
+|---|---|---|
+| MLX-VLM 0.8.1+ (PyPI) | yes | stock; DSpark draft and tool calls included |
+| this repository (v0.2.8) | yes | MLX-VLM plus the additions above |
+| [mlx-serve](https://github.com/ddalcu/mlx-serve) | yes | since v26.11.4 (26 November 2026) |
+| [oMLX](https://github.com/jundot/omlx) | yes | |
+| LM Studio (MLX engine) | yes | our LayerFit builds load (checked 30 November 2026) |
+| mlx-lm | not yet | support proposed in [ml-explore/mlx-lm#2086](https://github.com/ml-explore/mlx-lm/pull/2086) |
 
 ## Install
 
@@ -24,8 +60,7 @@ Python 3.10 or newer on an Apple Silicon Mac:
 pip install "git+https://github.com/internet-projects/inkling2-mlx@v0.2.8" torch torchvision
 ```
 
-This installs `mlx-vlm` version `0.8.0+inkling2mini.10`. Without the tool-call parser, stock MLX-VLM from main works too:
-`pip install "git+https://github.com/Neywa-Labs/mlx-vlm" torch torchvision`. PyTorch and torchvision are only used on the CPU by the image
+This installs `mlx-vlm` version `0.8.0+inkling2mini.10`, in place of the PyPI package. PyTorch and torchvision are only used on the CPU by the image
 processor.
 
 ## Models
@@ -86,6 +121,10 @@ Variable-loop checkpoints (v0.2.8): [thinkingmachines/TML-d24-varloop-research](
 loads like Inkling 2 Mini and runs its looped layers 1 to 5 times. Set the pass count with `INKLING2_LOOP_PASSES=N` (or
 `loop_num_passes` in the text config); the checkpoint's default is 3. The bundled DSpark draft works only at 3 passes.
 
+### Changes by version
+
+The tables below compare each version with the one before it, on the same Mac.
+
 Faster one-token decode (v0.2.3, on by default): the attention no longer copies its key/value history at every step.
 On an M5 Max with the 4-bit build, plain decode went from 41.0 to 44.6 tok/s at a 1K prompt and from 36.4 to 41.7 at 16K,
 and DSpark (block 4) from 85.4 to 90.9 tok/s at 16K. The output matches the old code up to bf16 rounding (same greedy
@@ -99,7 +138,7 @@ v0.2.3, same top token at every checked position). On CPU the plain MLX code run
 
 v0.2.5 adds ten more decode changes (compiled one-row MoE and attention visits, launch trims, a top-k kernel for check
 rows, and overlapping the GPU with Python every 8 layer visits). Same Mac, 4-bit build, 23 November 2026, greedy, median
-of 3, against the original MLX-VLM (Neywa-Labs `f1618d6d`) and v0.2.4:
+of 3, against the MLX-VLM commit of that time (Neywa-Labs `f1618d6d`, before the 0.8.1 release) and v0.2.4:
 
 | tok/s | MLX-VLM | v0.2.4 | v0.2.5 |
 |---|---|---|---|
