@@ -24,6 +24,7 @@ import mlx.nn as nn
 from ..base import LanguageModelOutput
 from ..cache import (
     ArraysCache,
+    BatchKVCache,
     BatchRotatingKVCache,
     CacheList,
     KVCache,
@@ -1890,7 +1891,7 @@ class Attention(nn.Module):
             and FAST_SLOT
             and not (fast and FAST_SINK)
             and not fold
-            and type(kv) is KVCache
+            and type(kv) in (KVCache, BatchKVCache)
         )
         if slot:
             zero_k = mx.zeros((b, self.n_kv, 1, self.head_dim), k.dtype)
