@@ -53,6 +53,7 @@ from .generation import (
     get_quantized_kv_split_bits,
     get_quantized_kv_start,
     get_top_logprobs_k,
+    get_trust_remote_code,
     load_local_drafter,
 )
 from .meshes import register_routes as register_mesh_routes
@@ -818,6 +819,20 @@ def _get_cached_model(
         cache_key += (revision,)
     cached_cache = registry.for_kind(cache_group)
 
+    # A generator whose worker thread has ended (for example after an
+    # out-of-memory error) has released its model; load the model again.
+    worker_exited = getattr(
+        cached_cache.get("response_generator") if cached_cache else None,
+        "worker_exited",
+        None,
+    )
+    if callable(worker_exited) and worker_exited():
+        logger.warning(
+            "Generation worker for %s has stopped; reloading the model.",
+            cached_cache.get("model_path"),
+        )
+        _unload_model_cache_group(cache_group)
+
     # Return from cache if already loaded and matches the requested paths
     if cached_cache and cached_cache.get("cache_key") == cache_key:
         if cache_group == "text_generation":
@@ -979,7 +994,9 @@ def _get_cached_model(
                 status_code=400, detail="Decision adapters are not supported"
             )
         try:
-            model, processor = load(model_path)
+            model, processor = load(
+                model_path, trust_remote_code=get_trust_remote_code()
+            )
             if not getattr(model, "decision_types", ()):
                 raise ValueError("This model does not support decision prediction")
         except RepositoryNotFoundError as error:

@@ -1,1 +1,1 @@
-__version__ = "0.8.0+inkling2mini.10"
+__version__ = "0.8.5+inkling2mini.11"

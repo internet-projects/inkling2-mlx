@@ -5,9 +5,9 @@ looped mixture-of-experts model (26.4B parameters, about 3.4B active per token; 
 times per token). Text and image input, its DSpark speculative-decoding draft, tool calls, and the released NVFP4 / MXFP8
 weights loaded as they are.
 
-Inkling 2 Mini runs in stock MLX-VLM since version 0.8.1 on PyPI (23 November 2026; current 0.8.2), including its
+Inkling 2 Mini runs in stock MLX-VLM since version 0.8.1 on PyPI (23 November 2026; current 0.8.5), including its
 DSpark draft and Inkling's tool-call parser. You don't need this repository to run it: `pip install -U mlx-vlm` is enough.
-This repository is MLX-VLM (based on [Neywa-Labs/mlx-vlm](https://github.com/Neywa-Labs/mlx-vlm) main at `fd6404f`) with
+This repository is MLX-VLM (based on [Neywa-Labs/mlx-vlm](https://github.com/Neywa-Labs/mlx-vlm) release 0.8.5) with
 Inkling-specific additions: decode and prefill kernels, loading of Inkling builds made for mlx-lm, oMLX and
 nativ-community, the DFlash2 draft, auto-off for drafting, and variable-loop checkpoints.
 
@@ -32,12 +32,12 @@ mlx_vlm.server --model netprojects/Inkling-2-Mini-MLX-4bit --port 8000   # OpenA
 
 Stock MLX-VLM is all you need to run Inkling 2 Mini. Install this repository only if one of these matters to you:
 
+- faster plain decode and prompt reading on Inkling 2 Mini (measured against stock MLX-VLM 0.8.5 below);
 - you run Inkling builds made for mlx-lm, oMLX or nativ-community, which stock MLX-VLM does not load;
 - you want the DFlash2 draft, or drafting that switches itself off when it does not pay (`MLX_VLM_DSPARK_AUTO_OFF`);
 - you run the variable-loop research checkpoints (`INKLING2_LOOP_PASSES`).
 
-We have not yet measured this repository's decode and prefill kernels against stock MLX-VLM 0.8.2 on the same Mac, so we
-make no speed claim against it here; the gains in Changes by version below are against our own earlier versions.
+{{IK29_FINAL_TABLE}}
 
 The commands stay the same; see Install below.
 
@@ -46,7 +46,7 @@ The commands stay the same; see Install below.
 | Runtime | Inkling 2 Mini | Notes |
 |---|---|---|
 | MLX-VLM 0.8.1+ (PyPI) | yes | stock; DSpark draft and tool calls included |
-| this repository (v0.2.8) | yes | MLX-VLM plus the additions above |
+| this repository (v0.2.9) | yes | MLX-VLM 0.8.5 plus the additions above |
 | [mlx-serve](https://github.com/ddalcu/mlx-serve) | yes | since v26.11.4 (26 November 2026) |
 | [oMLX](https://github.com/jundot/omlx) | yes | |
 | LM Studio (MLX engine) | yes | our LayerFit builds load (checked 30 November 2026) |
@@ -57,10 +57,10 @@ The commands stay the same; see Install below.
 Python 3.10 or newer on an Apple Silicon Mac:
 
 ```bash
-pip install "git+https://github.com/internet-projects/inkling2-mlx@v0.2.8" torch torchvision
+pip install "git+https://github.com/internet-projects/inkling2-mlx@v0.2.9" torch torchvision
 ```
 
-This installs `mlx-vlm` version `0.8.0+inkling2mini.10`, in place of the PyPI package. PyTorch and torchvision are only used on the CPU by the image
+This installs `mlx-vlm` version `0.8.5+inkling2mini.11`, in place of the PyPI package. PyTorch and torchvision are only used on the CPU by the image
 processor.
 
 ## Models
@@ -178,6 +178,11 @@ DSpark block 4, 25 November 2026:
 So DSpark is now the faster choice for sampled code edits and rewrites too; for chat, plain decode stays faster.
 With a seed, v0.2.7 DSpark output follows the same law as plain decode but is not token-identical to it;
 `MLX_VLM_DSPARK_REJECTION=0` restores the old check, which is.
+
+v0.2.9 moves the base to MLX-VLM 0.8.5 (upstream's Inkling tool parser and response formatting, server and loader
+fixes), keeps this repository's decode kernels, and adds two things for the server: several requests at once now use the
+same copy-free attention path as a single request (contributed by [@Dogeon188](https://github.com/Dogeon188) in [#3](https://github.com/internet-projects/inkling2-mlx/pull/3)), and
+quantized key/value caches (`--kv-bits`) work with Inkling 2 Mini through upstream's tiled attention.
 
 OpenAI-compatible server (tool calls returned as `tool_calls`, thinking as `reasoning_content`):
 

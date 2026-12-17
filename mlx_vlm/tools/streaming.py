@@ -4,10 +4,21 @@ import json
 import re
 import uuid
 
+from .parsers import inkling
+from .types import ToolCallParseError
+
 _DECODER = json.JSONDecoder()
+_OBJECT_KEY_START = re.compile(r'\{\s*"')
 
 
-def _json_calls(text, name_key="name", args_key="arguments", *, require_arguments=True):
+def _json_calls(
+    text,
+    name_key="name",
+    args_key="arguments",
+    *,
+    require_arguments=True,
+    require_object_arguments=False,
+):
     """Read complete metadata and the argument value's received JSON prefix."""
     text = text.lstrip()
     offset = 1 if text.startswith("[") else 0
@@ -32,10 +43,21 @@ def _json_calls(text, name_key="name", args_key="arguments", *, require_argument
             offset += 1
             offset += len(text[offset:]) - len(text[offset:].lstrip())
             start = offset
+            if (
+                require_object_arguments
+                and key == args_key
+                and text[start : start + 1] != "{"
+            ):
+                return
             try:
                 value, offset = _DECODER.raw_decode(text, start)
             except ValueError:
                 if name and key == args_key and text[start : start + 1] == "{":
+                    # A bare opening brace can still introduce an invalid first key.
+                    if require_object_arguments and not _OBJECT_KEY_START.match(
+                        text, start
+                    ):
+                        return
                     yield name, text[start:]
                 return
             if key in (name_key, "name") and isinstance(value, str):
@@ -150,10 +172,15 @@ def _gemma_call(text, module):
 
 
 def _inkling_calls(text):
-    """Inkling writes {"name": ..., "args": {...}}; its parser also takes "arguments"."""
-    return list(_json_calls(text, "name", "args")) or list(
-        _json_calls(text, "name", "arguments")
+    """Inkling writes NAME<|content_invoke_tool_json|>{"name": ..., "args": {...}}."""
+    payload = inkling.tool_call_payload(text)
+    if payload is None or not payload.lstrip().startswith("{"):
+        return []
+    # Inkling accepts a single object. Only the final parser can default missing args.
+    call = next(
+        _json_calls(payload, "name", "args", require_object_arguments=True), None
     )
+    return [call] if call is not None else []
 
 
 class ToolCallDeltaState:
@@ -165,10 +192,12 @@ class ToolCallDeltaState:
         self.inside = False
         self.offset = 0
         self.calls = {}
+        self.incomplete_call = None
 
     def feed(self, text):
         if not self.tools or self.parser_name not in (
             "json_tools",
+            "ergo",
             "cohere2_moe",
             "qwen3_coder",
             "gemma4",
@@ -192,7 +221,7 @@ class ToolCallDeltaState:
             if position < 0:
                 body = _without_marker_tail(body, end)
                 name = self.parser_name
-                if name == "json_tools":
+                if name in ("json_tools", "ergo"):
                     candidates = _json_calls(body)
                 elif name == "cohere2_moe":
                     body = _without_marker_tail(body, "\\|").replace("\\|", "|")
@@ -211,8 +240,12 @@ class ToolCallDeltaState:
                 try:
                     parsed = self.module.parse_tool_call(body.strip(), self.tools)
                     parsed = [parsed] if isinstance(parsed, dict) else iter(parsed)
-                except (ValueError, KeyError, TypeError, SyntaxError):
+                except (ValueError, KeyError, TypeError, SyntaxError) as exc:
                     if len(self.calls) > self.offset:
+                        if self.parser_name == "inkling":
+                            raise ToolCallParseError(
+                                "An Inkling tool call became invalid after its arguments were streamed."
+                            ) from exc
                         raise
                     parsed = []
                 # Normalize per call, like the final extractor: an element of
@@ -283,8 +316,25 @@ class ToolCallDeltaState:
             return {"index": index, "function": {"arguments": fragment}}
         return None
 
-    def finish(self, calls):
-        if len(calls) < len(self.calls):
+    def truncate_at_limit(self, text):
+        """Exclude an unclosed Inkling invocation from the final parse at a token limit."""
+        if self.parser_name != "inkling" or not self.inside:
+            return None
+        # The tool stream filters reasoning. Locate the open frame in the raw output.
+        start = text.find(
+            inkling.tool_call_start, text.rfind(inkling.tool_call_end) + 1
+        )
+        if (
+            start < 0
+            or inkling.tool_call_payload(text[start + len(inkling.tool_call_start) :])
+            is None
+        ):
+            return None
+        self.incomplete_call = self.calls.get(self.offset)
+        return text[:start]
+
+    def finish(self, calls, *, incomplete=False):
+        if len(calls) < len(self.calls) and not incomplete:
             raise ValueError("Generation ended with an incomplete tool call.")
         deltas = []
         for index, call in enumerate(calls):

@@ -21,9 +21,10 @@ from functools import partial
 import mlx.core as mx
 import mlx.nn as nn
 
-from ..base import LanguageModelOutput
+from ..base import LanguageModelOutput, kv_sequence_length, scaled_dot_product_attention
 from ..cache import (
     ArraysCache,
+    AttentionSinkKVCache,
     BatchKVCache,
     BatchRotatingKVCache,
     CacheList,
@@ -40,6 +41,10 @@ from ..inkling.language import (
 from ..switch_layers import QuantizedSwitchLinear, SwitchGLU
 from .config import TextConfig, validate_sharding
 from .kernels import short_convolution_residual
+
+# Bound each dense bias/score tensor, independently of the prefill token budget
+# (upstream mlx-vlm 0.8.5). Used by the packed (quantized) key/value cache path.
+_ATTENTION_TILE_BYTES = 256 * 1024**2
 
 # One-token decode without per-step copies of the key/value history (inkling2-mlx).
 # Off: the attention below runs exactly as upstream. On: a one-row step of a single
@@ -1869,6 +1874,18 @@ class Attention(nn.Module):
                 q = (q.astype(mx.float32) * tau[..., None, None]).astype(x.dtype)
                 r = (r.astype(mx.float32) * tau[..., None, None]).astype(x.dtype)
         q, k, v = (a.transpose(0, 2, 1, 3) for a in (q, k, v))
+        if kv is not None and not isinstance(
+            kv, (KVCache, RotatingKVCache, BatchKVCache, BatchRotatingKVCache)
+        ):
+            # Quantized key/value caches (--kv-bits, TurboQuant) keep packed keys:
+            # attend through upstream mlx-vlm 0.8.5's tiled path, which reads them
+            # without dequantizing the whole history.
+            k, v = kv.update_and_fetch(k, v)
+            sinks = self["sink_proj"](x)
+            if self.sharding_group is not None:
+                sinks = sinks[..., self.head_start : self.head_start + self.n_heads]
+            sinks = sinks.transpose(0, 2, 1)[..., None]
+            return self._finish(self._attention(q, k, v, r, sinks, kv), x, b, length)
         fast = FAST_DECODE and length == 1 and b == 1
         fold = (
             FAST_DECODE
@@ -2021,6 +2038,75 @@ class Attention(nn.Module):
             q, k, v, scale=self.head_dim**-0.5, mask=mask
         )
         return self._finish(out, x, b, length)
+
+    def _attention(self, q, k, v, r, sinks, kv):
+        """Upstream mlx-vlm 0.8.5 attention: query tiles, packed caches."""
+        b, heads, length, dim = q.shape
+        size = kv_sequence_length(k)
+        packed = not isinstance(k, mx.array)
+        # The mask kernel only reads this view's sequence dimension.
+        shape_ref = mx.broadcast_to(q[:1, :1, :1, :1], (1, 1, size, 1)) if packed else k
+        padding = getattr(kv, "left_padding", None)
+        proj = self["rel_proj"].astype(r.dtype)
+
+        # Update the cache and project the whole chunk once, then evaluate
+        # independent query blocks. Keep every key visible to the original
+        # query positions; splitting the query axis must not move causality.
+        rows = max(1, _ATTENTION_TILE_BYTES // (b * heads * (size + 1) * q.itemsize))
+        step = length if self.training else min(length, rows)
+        if not packed:
+            if isinstance(kv, AttentionSinkKVCache):
+                k, v = kv.with_sink(size)
+            else:
+                k = mx.concatenate(
+                    [k, mx.zeros((b, self.n_kv, 1, dim), k.dtype)], axis=2
+                )
+                v = mx.concatenate(
+                    [v, mx.zeros((b, self.n_kv, 1, dim), v.dtype)], axis=2
+                )
+
+        def attend(start, end):
+            mask = banded_additive_mask(
+                r[:, start:end],
+                proj,
+                size - length + start,
+                size,
+                self.sliding,
+                self.rel_extent,
+                left_padding=padding,
+                shape_ref=shape_ref,
+            )
+            queries = q[:, :, start:end]
+            sink = sinks[:, :, start:end]
+            if packed:
+                return scaled_dot_product_attention(
+                    queries,
+                    k,
+                    v,
+                    cache=kv,
+                    scale=self.head_dim**-0.5,
+                    mask=mask,
+                    sinks=sink,
+                )
+            return mx.fast.scaled_dot_product_attention(
+                queries,
+                k,
+                v,
+                scale=self.head_dim**-0.5,
+                mask=mx.concatenate([mask, sink], axis=-1),
+            )
+
+        if step == length:
+            return attend(0, length)
+        # Without evaluation, MLX's lazy graph can retain all tiles and recreate
+        # the full prefill peak. Training keeps the original unsplit path.
+        mx.eval(q, k, v, r, sinks, proj)
+        outputs = []
+        for start in range(0, length, step):
+            out = attend(start, min(start + step, length))
+            mx.eval(out)
+            outputs.append(out)
+        return mx.concatenate(outputs, axis=2)
 
     def _finish(self, out, x, b, length):
         out = out.transpose(0, 2, 1, 3).reshape(b, length, -1)

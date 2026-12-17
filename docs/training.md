@@ -8,7 +8,7 @@ python -m pip install -e '.[train]'
 
 The CLI is `python -m mlx_vlm.train` (or the installed `mlx_vlm.train`
 command). It uses the same `Trainer`, argument dataclasses, preprocessing,
-callbacks, and MLX engine as the Python API. VLM SFT, ORPO, DPO, and GRPO are supported.
+callbacks, and MLX engine as the Python API. VLM SFT, ORPO, DPO, GRPO, and PPO are supported.
 
 ## Notebook and Python API
 
@@ -103,7 +103,7 @@ python -m mlx_vlm.train \
 `--mtp-model` must contain floating-point native MTP weights. The base can be
 quantized; optional training-time base quantization leaves the MTP head in
 floating point. Select the algorithm with `--algorithm sft`, `dpo`, `orpo`,
-or `grpo`.
+`grpo`, or `ppo`.
 
 In Python, attach a fresh, unbound head **after** preparing the base model:
 
@@ -326,6 +326,99 @@ over the updates left after warmup. Schedule steps count optimizer updates,
 not microsteps (`iters / gradient_accumulation_steps`, rounded up), including
 `--epochs`-derived `iters`. Reported `learning_rate` follows the schedule.
 
+## Self-describing CLI and run manager
+
+The CLI reads its tasks, algorithms and options from the trainer registry and
+the config dataclasses. Registering a new algorithm or modality is enough for
+it to appear in every command below; nothing here lists them by hand.
+
+```sh
+python -m mlx_vlm.train --describe          # JSON: tasks, algorithms, options
+python -m mlx_vlm.train --model <model> --iters 200 --dry-run   # validate only
+python -m mlx_vlm.train --model <model> --progress-file progress.jsonl
+```
+
+`--describe` reports each option's flag, type, default, choices and help, and
+takes an algorithm's description from the first docstring line of its config
+class. `--progress-file` appends one JSON object per report (`start`, `train`,
+`validation`, then `end` or `capped`).
+
+Usage caps keep a run within a budget:
+
+| Flag | Effect |
+|---|---|
+| `--max-iters N` | Refuse a run longer than `N` iterations, including `--epochs`-derived ones. |
+| `--max-minutes M` | Save the weights and stop after `M` minutes of wall time. |
+| `--max-memory-gb G` | Set MLX's memory limit to `G` and save and stop once active memory passes it. |
+
+Time and memory are checked at each training report, so a run ends within
+`steps_per_report` iterations of passing a cap. A capped run exits with status
+0 and keeps its weights.
+
+`mlx_vlm.train_runs` runs training in the background for a host application
+(for example a Nativ extension). Every command prints one JSON document:
+
+```sh
+python -m mlx_vlm.train_runs describe
+python -m mlx_vlm.train_runs validate-model <model>
+python -m mlx_vlm.train_runs inspect-dataset --options '{"data": "data"}'
+python -m mlx_vlm.train_runs check --options '{"model": "<model>", "algorithm": "sft"}'
+python -m mlx_vlm.train_runs start --options-file options.json --name my-run
+python -m mlx_vlm.train_runs status          # newest run; or pass a run id or name
+python -m mlx_vlm.train_runs log --lines 50
+python -m mlx_vlm.train_runs history       # every metric as [iteration, value] points
+python -m mlx_vlm.train_runs list
+python -m mlx_vlm.train_runs stop            # saves weights and trainer state first
+python -m mlx_vlm.train_runs continue        # carry on an ended run in a new run
+python -m mlx_vlm.train_runs config          # the options a run was started with
+python -m mlx_vlm.train_runs sample          # latest generated output (GRPO)
+python -m mlx_vlm.train_runs delete <run>    # remove an ended run and its files
+python -m mlx_vlm.train_runs limits
+```
+
+Options are a JSON object keyed by the option names from `describe`, and are
+validated by the training parser itself. Each run is a detached
+`mlx_vlm.train` process with its own folder under `~/.mlx-vlm/runs/<run_id>/`
+(`--runs-dir` or `MLX_VLM_RUNS_DIR`) holding `config.json`, `run.json`,
+`train.log`, `progress.jsonl` and `adapters/`. State is on disk, so runs
+survive a restart of the host. A run ends as `completed`, `capped`, `stopped`
+or `failed`. Set `export_qat_path` in the options to also save a merged,
+standalone model when training completes. Relative export paths resolve from
+the caller's directory. A stopped or capped run saves its training checkpoint
+and defers the export until a continuation finishes.
+
+`stop` asks the run to end at its next report: it saves its weights and a
+`trainer_state.safetensors` (optimizer state, random state and position)
+beside them. `continue` then starts a new run that restores all of it and
+trains the iterations that were left, so the two parts together match one
+uninterrupted run, including the learning-rate schedule. A run that reached a
+usage cap continues the same way. A run that failed or was killed saved no
+state and continues from its last saved weights with a fresh optimizer. The
+same works from the CLI with `--resume-adapter-file` plus `--resume-state`.
+Validation and checkpoint intervals are counted from where the new run starts.
+New trainer-state files also preserve pending gradients and their microbatch
+count when a run stops between optimizer updates. Older files saved mid-window
+start a fresh accumulation window because they lack those gradients.
+
+Caps are set by whoever launches the manager, as flags before the command or
+as environment variables, and are passed on to every run:
+
+| Flag | Environment variable | Default |
+|---|---|---|
+| `--max-concurrent-runs` | `MLX_VLM_TRAIN_MAX_CONCURRENT_RUNS` | 1 |
+| `--max-iters` | `MLX_VLM_TRAIN_MAX_ITERS` | unlimited |
+| `--max-minutes` | `MLX_VLM_TRAIN_MAX_MINUTES` | unlimited |
+| `--max-memory-gb` | `MLX_VLM_TRAIN_MAX_MEMORY_GB` | unlimited |
+| `--max-runs-per-day` | `MLX_VLM_TRAIN_MAX_RUNS_PER_DAY` | unlimited |
+
+A `limits.json` file in the runs folder sets the same caps for every client
+of that folder, for example `{"max_iters": 2000, "max_minutes": 60}`; `null`
+means unlimited. A flag or environment variable can tighten a cap from the
+file but cannot loosen it.
+
+`MLX_VLM_TRAIN_PYTHON` selects the Python that runs training when it differs
+from the one running the manager.
+
 ## Row formats
 
 SFT rows contain chat messages and optional images:
@@ -348,6 +441,52 @@ Preference rows share media and a prompt:
 Full chosen/rejected chat histories are supported too. Custom column names can
 be passed through `dataset_config`, for example
 `{"prompt_feature": "question", "chosen_feature": "good", "rejected_feature": "bad"}`.
+
+## Speech recognition (ASR)
+
+`--task asr` trains mlx-audio speech-to-text models on rows with an audio path
+(relative to the split folder), a transcript and an optional language:
+
+```json
+{"audio": "clips/0001.wav", "text": "Hello there.", "language": "en"}
+```
+
+```bash
+python -m mlx_vlm.train --task asr --model mlx-community/whisper-tiny-asr-fp16 --data speech
+```
+
+Use `--data` for Hub repositories with JSONL splits and relative audio paths.
+This example uses the model's own audio loader and resampler.
+
+```bash
+python -m mlx_vlm.train --task asr --model mlx-community/parakeet-tdt_ctc-110m \
+  --data Goekdeniz-Guelmez/mlx-omni-lora-stt-tts-demo
+```
+
+For Hugging Face datasets with an `Audio` column, use `--dataset`. Some
+dataset builders require PyTorch and TorchCodec to create that column.
+Split Whisper and Qwen2-Audio recordings into clips of at most 30 seconds
+and give each clip its corresponding transcript.
+
+The model picks its objective. Decoders (Whisper, Qwen3-ASR, Voxtral, Canary,
+Granite Speech and others) use next-token cross-entropy on transcript tokens
+only. Frame classifiers (Parakeet CTC, MMS, SenseVoice, Granite Speech 5 CTC)
+use CTC. Empty CTC transcripts supervise blank frames. Each utterance runs
+separately, with only the padding required by its model. Frozen BatchNorm
+layers keep their running statistics during adapter training.
+
+With `--compile`, Qwen3-ASR runs a frozen audio encoder before the compiled
+decoder training step. When the audio encoder is trainable, Qwen3-ASR
+compiles just the loss so the encoder can read sequence lengths on the host.
+Fun-ASR-Nano, GLM-ASR, MOSS and VibeVoice-ASR also compile just the loss.
+Gradients still flow through all trainable layers.
+
+For Python adapter training, use `model = prepare_model_for_training(load(model_id))` with
+`load` from `mlx_audio.stt`. Pass the returned module to
+`Trainer(model, args, task="asr", ...)`. No processor is
+needed, and `dataset_config={"language": "de"}` sets the default language.
+A model of another family can define `training_objective`, `prepare_example`
+and `forward_logits` itself (see `mlx_vlm/trainer/asr/models.py`).
 
 ## Saving and continuing training
 
@@ -387,8 +526,11 @@ They use their original argument classes. The public `ORPOTrainingArgs` now
 configures the notebook/shared engine API; import
 `mlx_vlm.trainer.vlm.orpo.trainer.ORPOTrainingArgs` (also exposed as
 `mlx_vlm.trainer.vlm.LegacyORPOTrainingArgs`) for the older `ORPOTrainer` /
-`train_orpo` recipe. `TrainingArgs` continues to configure the older SFT recipe;
-use `VLMTrainingArgs` with the new `Trainer`.
+`train_orpo` recipe.
+
+`train(..., args=TrainingArgs(...))` and `SFTTrainer.fit()` run on the shared
+engine and keep their historical batch format, loss arguments, checkpoint names,
+and `None` return value.
 
 ## GRPO with optional vision inputs
 
@@ -501,6 +643,34 @@ Custom callbacks can be defined in `--reward-functions-file rewards.py`, selecte
 with `--reward-functions first_reward,second_reward`, and weighted with
 `--reward-weights '[0.8, 0.2]'`. The CLI loads a separate base reference when
 `--beta` is positive; override it with `--reference-model` if needed.
+
+### Online PPO
+
+`algorithm="ppo"` (or `PPOTrainingArgs`) uses the GRPO dataset and reward
+callbacks. It records each generated token's log-probability under the sampler.
+Replay applies the same media mask, top-p, min-p, top-k and temperature settings
+to the updated policy before computing the clipped probability ratio.
+Use a positive temperature and allow multiple candidates for a policy gradient.
+
+Each buffer holds up to `gradient_accumulation_steps` rollouts. The trainer
+makes `ppo_epochs` passes (default 2) over the buffer, with one optimizer update
+per pass, including for a short buffer at the end of a dataset epoch.
+`--epochs` counts dataset passes. `--iters` counts microbatches including
+replays and can stop partway through a buffer. Completion counts include replays.
+
+There is no value head. With the default `group_size=1`, rewards are whitened
+across each rank's batch (`batch_size` defaults to 4 and needs at least two
+prompts per rank); `group_size>1` keeps GRPO's per-prompt baseline. Defaults
+otherwise follow PPO: `epsilon=0.2` and token-mean `grpo_loss_type="bnpo"`.
+`beta>0` adds the same KL penalty against a frozen reference model.
+
+```sh
+python -m mlx_vlm.train \
+  --algorithm ppo --model mlx-community/Qwen3.5-2B-4bit \
+  --data ./vision_grpo_data --batch-size 4 --ppo-epochs 2 \
+  --max-completion-length 128 --max-seq-length 4096 \
+  --reward-functions accuracy_reward --output-path adapters/ppo
+```
 
 ### Quantization-aware full training
 

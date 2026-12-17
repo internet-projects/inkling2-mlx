@@ -49,6 +49,7 @@ SPECS: Tuple[ParserSpec, ...] = (
     ParserSpec("gemma4", (("<|tool_call>",),)),
     ParserSpec("cohere2_moe", (("<|START_ACTION|>",),)),
     ParserSpec("deepseek_v4", (("<｜DSML｜tool_calls>",),)),
+    ParserSpec("ergo", (("<ctrl3>", "<ctrl4>"),)),
     ParserSpec("minimax_m3", (("]<]minimax[>[<tool_call>",), ("<mm:think>",))),
     ParserSpec("minimax_m2", (("<minimax:tool_call>",),)),
     ParserSpec("minicpm5", (("<function name=", "<param name="),)),
@@ -64,8 +65,8 @@ SPECS: Tuple[ParserSpec, ...] = (
     ),
     ParserSpec("kimi_k2", (("<|tool_calls_section_begin|>",),)),
     ParserSpec("mistral", (("[TOOL_CALLS]",),)),
-    ParserSpec("inkling", (("<|content_invoke_tool_json|>",),)),
     ParserSpec("harmony", (("<|channel|>commentary", "<|call|>"),)),
+    ParserSpec("inkling", (("<|content_invoke_tool_json|>",),)),
     ParserSpec("json_tools", (("<tool_call>", "tool_call.name"),), priority=0),
 )
 

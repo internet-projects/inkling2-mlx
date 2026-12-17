@@ -30,6 +30,7 @@ class DFlash2Config(DFlashConfig):
     # "after_correction": score = softcap(logit + edge) (Inkling 2 Mini's draft,
     # as its sglang adapter ships it); None softcaps the logits first.
     selector_softcap_mode: str | None = None
+    num_target_layers: int | None = None
 
     def __post_init__(self) -> None:
         if not self.layer_types:
@@ -47,7 +48,6 @@ class DFlash2Config(DFlashConfig):
             "vocab_size",
             "max_position_embeddings",
             "block_size",
-            "num_target_layers",
             "conv_kernel_size",
             "conv_group_size",
             "selector_rank",
@@ -57,6 +57,10 @@ class DFlash2Config(DFlashConfig):
             value = getattr(self, key)
             if not isinstance(value, int) or value <= 0:
                 raise ValueError(f"DFlash2 requires a positive integer {key}.")
+        if self.num_target_layers is not None and (
+            not isinstance(self.num_target_layers, int) or self.num_target_layers <= 0
+        ):
+            raise ValueError("DFlash2 requires a positive integer num_target_layers.")
         if self.model_type != "dflash2":
             raise ValueError(
                 f"DFlash2 requires normalized model_type='dflash2', got "
@@ -89,7 +93,11 @@ class DFlash2Config(DFlashConfig):
             not self.target_layer_ids
             or not _is_strictly_increasing_ints(self.target_layer_ids)
             or any(
-                layer_id < 0 or layer_id >= self.num_target_layers
+                layer_id < 0
+                or (
+                    self.num_target_layers is not None
+                    and layer_id >= self.num_target_layers
+                )
                 for layer_id in self.target_layer_ids
             )
         ):
@@ -134,6 +142,16 @@ class DFlash2Config(DFlashConfig):
             if key in dflash:
                 flat[key] = dflash[key]
 
+        if dflash.get("num_target_layers") is not None:
+            flat["num_target_layers"] = dflash["num_target_layers"]
+
+        if dflash.get("use_swa"):
+            if not flat.get("layer_types"):
+                num_layers = flat.get("num_hidden_layers", cls.num_hidden_layers)
+                flat["layer_types"] = ["sliding_attention"] * num_layers
+            if flat.get("sliding_window") is None:
+                flat["sliding_window"] = dflash.get("swa_window_size")
+
         rope_parameters = flat.pop("rope_parameters", None)
         if isinstance(rope_parameters, Mapping):
             rope_parameters = dict(rope_parameters)
@@ -142,9 +160,7 @@ class DFlash2Config(DFlashConfig):
             flat["rope_scaling"] = rope_parameters
 
         ids = flat.get("target_layer_ids")
-        if ids and (
-            "num_target_layers" not in flat or max(ids) == flat["num_target_layers"]
-        ):
+        if ids and flat.get("num_target_layers") == max(ids):
             # Inkling 2 Mini's draft taps loop visits; a last tap equal to the
             # visit count (as the published config writes it: 48 of 48) is the
             # final norm's output, so the tap range is one wider.

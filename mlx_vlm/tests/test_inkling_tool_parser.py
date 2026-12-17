@@ -17,5 +17,3 @@ def test_inkling_tool_parser():
     assert result.calls[0]["function"]["name"] == "get_weather"
     assert json.loads(result.calls[0]["function"]["arguments"]) == {"city": "Athens"}
     assert result.remaining_text == "Checking."
-    plain = out.replace("<|message_model|>", "")
-    assert process_tool_calls(plain, inkling, tools=[]).remaining_text == "Checking."

@@ -56,7 +56,8 @@ def _case(dtype=mx.float32, mode="after_correction", block=4):
 
 def test_config_reads_inkling_taps():
     target, draft, _ = _case()
-    assert draft.config.num_target_layers == draft.config.target_layer_ids[-1] + 1
+    # No declared depth: left open (upstream 0.8.5); the Inkling bind checks the taps.
+    assert draft.config.num_target_layers is None
     assert draft.config.selector_softcap_mode == "after_correction"
     assert draft.candidate_selector.softcap == 30.0
     draft.bind(target)
