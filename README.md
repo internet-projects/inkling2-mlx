@@ -37,7 +37,16 @@ Stock MLX-VLM is all you need to run Inkling 2 Mini. Install this repository onl
 - you want the DFlash2 draft, or drafting that switches itself off when it does not pay (`MLX_VLM_DSPARK_AUTO_OFF`);
 - you run the variable-loop research checkpoints (`INKLING2_LOOP_PASSES`).
 
-{{IK29_FINAL_TABLE}}
+Measured on 17 December 2026 on a MacBook Pro M5 Max (128 GB), `netprojects/Inkling-2-Mini-MLX-4bit`, greedy, 256 new
+tokens, the same script for both (median of 3; 2 runs for 16K). Decode tok/s, prompt reading (prefill) tok/s in brackets:
+
+| tok/s | stock MLX-VLM 0.8.5 | this repository (v0.2.9) |
+|---|---|---|
+| Plain decode, chat | 40.3 (253) | 62.7 (267) |
+| Plain decode, 1K-token prompt | 36.3 (1688) | 64.4 (2051) |
+| Plain decode, 16K-token prompt | 40.1 (1476) | 58.3 (1702) |
+| DSpark draft, code rewrite | 60.9 (1903) | 65.3 (2120) |
+| Two requests at once, 16K each, 128 tokens (total) | 44.8 | 56.4 |
 
 The commands stay the same; see Install below.
 
