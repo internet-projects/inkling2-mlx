@@ -246,3 +246,5 @@ MLX-VLM is under the MIT License (`LICENSE`). The Inkling tool-call parser is un
 [Model Acceptable Use Policy](https://thinkingmachines.ai/model-acceptable-use-policy/).
 
 MLX-VLM's own documentation: [github.com/Neywa-Labs/mlx-vlm](https://github.com/Neywa-Labs/mlx-vlm) (MIT License, see `LICENSE`).
+
+Made by NetProjects™ (https://netprojects.com/). Also from us: NetGenuine™, an AI text detector that says "Not sure" when it can't tell ([product page](https://netprojects.com/netgenuine-ai-detection)).
