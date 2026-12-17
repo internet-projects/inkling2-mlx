@@ -5209,7 +5209,11 @@ def test_inkling2_mini_prefix_restore_and_padded_verify(
     lm = make_inkling2_model("mini").language_model
     long_prefix, short_prefix = list(range(1, 12)), [13, 14]
     original = lm.make_cache()
-    assert all(isinstance(layer[0], C.AttentionSinkKVCache) for layer in original)
+    # inkling2-mlx keeps plain KVCache (zero-sink spare row in the fast path).
+    assert all(
+        isinstance(layer[0], (C.AttentionSinkKVCache, KVCache, RotatingKVCache))
+        for layer in original
+    )
     for i in range(0, len(long_prefix), 3):
         mx.eval(lm(mx.array([long_prefix[i : i + 3]]), cache=original).logits)
     if tier == "disk":
@@ -5219,7 +5223,11 @@ def test_inkling2_mini_prefix_restore_and_padded_verify(
         assert manager.store_exact_cache(long_prefix, original)
         restored, count = manager.lookup_exact_cache(long_prefix + [15])
         assert count == len(long_prefix)
-    assert all(isinstance(layer[0], C.AttentionSinkKVCache) for layer in restored)
+    # inkling2-mlx keeps plain KVCache (zero-sink spare row in the fast path).
+    assert all(
+        isinstance(layer[0], (C.AttentionSinkKVCache, KVCache, RotatingKVCache))
+        for layer in restored
+    )
     actual = lm(mx.array([[15]]), cache=restored).logits
     expected = lm(mx.array([long_prefix + [15]])).logits[:, -1:]
     np.testing.assert_allclose(actual, expected, atol=2e-5, rtol=2e-5)
@@ -5228,7 +5236,12 @@ def test_inkling2_mini_prefix_restore_and_padded_verify(
     # cache types. Merge one such short row with the restored, wrapped row.
     legacy = [
         CacheList(
-            RotatingKVCache(kv.max_size) if kv.max_size else KVCache(), ArraysCache(4)
+            (
+                RotatingKVCache(kv.max_size)
+                if getattr(kv, "max_size", None)
+                else KVCache()
+            ),
+            ArraysCache(4),
         )
         for kv, _ in (layer.caches for layer in original)
     ]

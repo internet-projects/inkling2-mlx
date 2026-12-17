@@ -2310,7 +2310,8 @@ class SparseMoE(nn.Module):
                 not self.training
                 and x.shape[0] <= 4
                 and 1 < x.shape[1] <= 8
-                and getattr(self.switch_mlp.down_proj, "mode", None) == "nvfp4"
+                and getattr(getattr(self.switch_mlp, "down_proj", None), "mode", None)
+                == "nvfp4"
             ):
                 out = self.switch_mlp.masked(x, indices.astype(mx.int32))
             else:
