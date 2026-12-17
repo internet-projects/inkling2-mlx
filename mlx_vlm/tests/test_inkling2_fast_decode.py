@@ -148,3 +148,50 @@ def test_fast_slot_is_used_for_global_rows(monkeypatch):
     assert all(c.offset == 5 for c in plain)
     for c in plain:  # the spare row after the history holds the zero sink key
         assert mx.all(c.keys[..., c.offset, :] == 0).item()
+
+
+def _decode_batch(model, prompts, steps, fast, monkeypatch):
+    """Left-padded rows through the batch caches the server's BatchGenerator uses."""
+    from mlx_vlm.generate.ar import _make_cache
+
+    monkeypatch.setattr(language, "FAST_DECODE", fast)
+    lm = model.language_model
+    width = max(len(p) for p in prompts)
+    padding = [width - len(p) for p in prompts]
+    cache = _make_cache(lm, padding)
+    tokens = mx.array([[0] * pad + p for pad, p in zip(padding, prompts)])
+    rows = [lm(tokens, cache=cache).logits[:, -1]]
+    nxt = [p[-1] for p in prompts]
+    for i in range(steps):
+        nxt = [(t * 7 + 3 + i) % lm.config.unpadded_vocab_size for t in nxt]
+        rows.append(lm(mx.array([[t] for t in nxt]), cache=cache).logits[:, -1])
+    mx.eval(rows)
+    return mx.stack(rows, axis=1), cache
+
+
+@pytest.mark.parametrize("loop", [False, True])
+def test_fast_slot_batch_cache_matches_stock(loop, monkeypatch):
+    """BatchKVCache (two or more server requests) takes the spare-row sink too
+    (contributed in PR #3) and gives the stock logits, left padding included."""
+    model = _model(loop)
+    window = model.language_model.config.sliding_window_size
+    prompts = [[1, 5, 9, 2, 7, 3], [4, 8, 6]]
+    steps = 2 * window + 3
+    stock, _ = _decode_batch(model, prompts, steps, False, monkeypatch)
+    trims = []
+    real_trim = language.BatchKVCache.trim
+
+    def spy(self, n):  # the slot path writes the sink row, then trims it off
+        trims.append(n)
+        return real_trim(self, n)
+
+    monkeypatch.setattr(language.BatchKVCache, "trim", spy)
+    fast, cache = _decode_batch(model, prompts, steps, True, monkeypatch)
+    assert trims and set(trims) == {1}
+    assert mx.allclose(stock, fast, atol=1e-4, rtol=1e-4).item(), float(
+        mx.abs(stock - fast).max()
+    )
+    from mlx_vlm.speculative.cache_state import iter_leaf_caches
+
+    batch = [c for c in iter_leaf_caches(cache) if type(c) is language.BatchKVCache]
+    assert batch and all(c._idx == 6 + steps for c in batch)
